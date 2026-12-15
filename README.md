@@ -12,6 +12,9 @@ no build step.
   Everything project-specific — structure, dashboards and data, the image
   pipeline, content sources — is documented in
   [`knowledge-centric-self-improvement/README.md`](knowledge-centric-self-improvement/README.md).
+- `como/` — the project page for "CoMO: How to Train Your Swarm", served at
+  `https://recursive-knowledge.github.io/como/`. Generated from the paper's
+  source repo; see [`como/README.md`](como/README.md).
 - `.nojekyll` — serve directory-index URLs as-is (no Jekyll)
 
 New projects get their own subfolder alongside
