@@ -78,18 +78,17 @@
   <section aria-label="Summary" class="short">
     <h2>In short</h2>
     <ul class="lede">
-      <li>Post-training has taught language models to <strong>reason</strong> and <strong>use tools</strong>, but rarely to <strong>communicate</strong>. Today's agent swarms coordinate through prompts (<a href="https://arxiv.org/abs/2512.24601">RLM</a>, <a href="https://cursor.com/blog/scaling-agents">Cursor</a>) or through a trained orchestrator over frozen workers (<a href="https://arxiv.org/abs/2602.02276">Kimi PARL</a>). <em class="rq">Do swarms work better when the agents themselves are trained to communicate?</em></li>
-      <li><strong>Counterfactual Message Optimization</strong> (<strong>CoMO</strong>) trains agents to write messages that help the <em>other</em> agents. A message earns a <strong>counterfactual message reward</strong> (<strong>CMR</strong>) when it raises the other agents' task rewards. The CMR comes <a href="#fix">from the rollouts that GRPO already samples</a>, so there is no critic to train and no message to replay.</li>
-      <li>What the agents learn carries far beyond the training setup. We trained one 27B policy in swarms of just 4 agents. With no further training, it runs in <a href="#scale">swarms of <strong>512 agents</strong></a> on inputs of up to <strong>4 million tokens</strong>, where it beats the strongest baseline by 13 points on a task it never saw. It also works <a href="#orchestrators">under orchestrators it never saw</a>: on word counting, CoMO workers bring <strong>4× the gain</strong> of training the central orchestrator.</li>
+      <li>Today's agent swarms coordinate through prompts (<a href="https://arxiv.org/abs/2512.24601">RLM</a>, <a href="https://cursor.com/blog/scaling-agents">Cursor</a>) or a trained orchestrator over frozen workers (<a href="https://arxiv.org/abs/2602.02276">Kimi PARL</a>). <em class="rq">Do swarms work better when the agents themselves are trained to communicate?</em></li>
+      <li><strong>Counterfactual Message Optimization</strong> (<strong>CoMO</strong>) rewards each message for how much it helps the <em>other</em> agents, using only <a href="#fix">the rollouts that GRPO already samples</a>.</li>
+      <li><strong>Train with 4 agents, deploy <a href="#scale">512</a>.</strong> With no retraining, the same 27B policy scales to <strong>4 million tokens</strong>, beats the strongest baseline by <strong>13 points</strong> on an unseen task, and plugs into <a href="#orchestrators">orchestrators it never met</a>.</li>
     </ul>
   </section>
 
   <section id="problem">
     <h2>When no agent sees the whole problem</h2>
-    <p>When agents in a <strong>swarm</strong> work in parallel on different parts of a problem (different files, search results, or subsystems), each uncovers facts the others never see. Take the question <em>"Where was the director of Inception born?"</em> One agent reads that Christopher Nolan directed <em>Inception</em>; another reads that Nolan was born in London. Neither can answer alone. In our setup, agents coordinate through a shared <strong>message board</strong>: each agent reads its own slice, posts a note to the board, reads everyone's notes, and then writes a final answer scored by its own <strong>task reward</strong>. Because agents never see one another's inputs, the board is their only window into what the rest of the swarm found.</p>
-    <p>Sharded long inputs give us a clean, auditable test bed for this setting. Splitting a long document into disjoint shards lets a swarm read far beyond a single model's 262k-token context window, up to 4 million tokens in our experiments. Better still, we know exactly what each agent saw, can check directly what its message passed along, and can scale the swarm smoothly from 4 to 512 agents.</p>
-    <p>At test time, every swarm runs copies of a single shared policy; what changes is how that policy was post-trained (Figure 1a). <strong>Single-agent RL</strong> trains one model on complete inputs with no message board, then copies it into every seat of the swarm. <strong>Vanilla swarm RL</strong> trains directly in the 4-agent swarm with the board, updating both an agent's message and its answer from its own task reward alone. <strong>CoMO</strong> trains in that exact same swarm, but also credits each message when it lifts the <em>other</em> agents' task rewards.</p>
-    <p>You can see the difference immediately on a small distributed word-counting task (Figure 1b). Four agents must find the <strong>10 most frequent words</strong> in a 2,400-word list, reading one 600-word shard each. Every true top-10 word appears 30 times across the full list, yet only 4 to 13 times in any single shard. No agent can spot the winners on its own, and the swarm succeeds only if agents report their local counts. Figure 1b shows agent 3's shard alongside the actual message it posts under each policy (true top-10 words in green, failures in red).</p>
+    <p>When agents in a <strong>swarm</strong> work in parallel on different parts of a problem (different files, search results, or subsystems), each uncovers facts the others never see. Take the question <em>"Where was the director of Inception born?"</em> One agent reads that Christopher Nolan directed <em>Inception</em>; another reads that Nolan was born in London. Neither can answer alone. In our setup, agents share a <strong>message board</strong>: each reads its own slice, posts a note, reads everyone's notes, and writes an answer scored by its own <strong>task reward</strong>. The board is their only window into what the others found.</p>
+    <p>Long inputs give us a clean, auditable test bed. Split into shards, they let a swarm read far beyond one model's 262k-token context window, up to 4 million tokens. We also know exactly what each agent saw, can check what its message passed along, and can scale the swarm from 4 to 512 agents.</p>
+    <p>Take word counting: four agents must find the <strong>10 most frequent words</strong> in a list, and each reads one quarter of it. No agent can spot the winners alone, so each must report its local counts (Figure 1).</p>
     <figure class="fig m2" id="ex">
       <p class="m2-part"><b>(a) Training:</b> which task rewards train agent 1</p>
       <div id="ill-train">
@@ -135,38 +134,35 @@
           </table>
         </div>
       </noscript>
-      <figcaption><strong>Figure 1. One guesses, one thinks aloud, and only CoMO reports its local counts.</strong> (a) Arrows show which task rewards update agent 1; CoMO adds the counterfactual message reward (CMR) from the other agents' task rewards. (b) Real Qwen3.8-27B outputs (seed 2, item 256 from a separate test stream, shortened with "…"); Figure 2 audits all 150 test items of Table 1.</figcaption>
+      <figcaption><strong>Figure 1. One guesses, one thinks aloud, and only CoMO reports its local counts.</strong> (a) Arrows: the task rewards that train agent 1 (CMR: counterfactual message reward). (b) Real, shortened Qwen3.8-27B outputs (seed 2, item 256 from a separate test stream). Green: true top-10 words; red: failures.</figcaption>
     </figure>
-    <p>Neither baseline gives the rest of the swarm what it needs. Single-agent RL does what it was trained to do: it guesses a final top-10 list from its single shard (getting 2 right and hallucinating <em>"inhibitor"</em>). Vanilla swarm RL treats the public board as private scratch paper, burning its 384-token budget recounting line numbers out loud. Only CoMO posts clean local word counts that the whole swarm can add up.</p>
-    <p>The same pattern holds across all 150 test items (Figure 2). Untrained and single-agent RL agents often guess a final answer (<strong>42%</strong> and <strong>23%</strong> of messages). Vanilla swarm RL guesses in 20% and spends <strong>31%</strong> of its message tokens on irrelevant recounting. CoMO cuts guesses to <strong>2%</strong> and irrelevant tokens to <strong>10%</strong>.</p>
+    <p>Across all 150 test items, CoMO cuts premature guesses from 42% of messages (untrained) to <strong>2%</strong> (Figure 2).</p>
     <figure class="fig" id="messages">
       <div id="audit"></div>
-      <figcaption><strong>Figure 2. CoMO cuts irrelevant tokens by more than half and nearly eliminates premature guesses.</strong> Rule-based audit of 600 first-round messages per seed across the 150 word-counting items of Table 1 (3-seed means; untrained: 1 run). Irrelevant tokens count recount self-talk and line-number tallies; premature guesses finish under the 384-token cap with ≤12 distinct list words.</figcaption>
+      <figcaption><strong>Figure 2. CoMO cuts irrelevant tokens by more than half and nearly eliminates premature guesses.</strong> 600 first-round messages per seed on the 150 word-counting items, 3-seed means (untrained: 1 run). Irrelevant tokens: recounting and self-talk. Premature guesses: finished messages that name at most 12 words of the list.</figcaption>
     </figure>
-    <p>The same shift appears when agents search long conversation histories. On LongMemEval (<i>n</i> = 71), messages from CoMO agents put <strong>83%</strong> of the evidence sessions on the board, against 74–76% for the other three policies.</p>
+    <p>On the long conversations of LongMemEval (<i>n</i> = 71), CoMO messages put <strong>83%</strong> of the evidence sessions on the board, against 74–76% for the other three policies.</p>
   </section>
 
   <section id="puzzle">
     <h2>Why standard rewards fail in a swarm</h2>
-    <p>Why did vanilla swarm RL turn the board into a scratchpad? Because it trains agent 1's message <i>m</i><sub>1</sub> only on agent 1's own task reward <i>r</i><sub>1</sub>. A message that helps agent 1 work out its own answer is rewarded. A message that helps the other agents earns nothing for that help. So agents learn to write notes to themselves.</p>
-    <p>The underlying problem is that <strong>messages</strong> and <strong>final answers</strong> affect different outcomes (Figure 3). Every agent, the author included, reads the board before answering, so <i>m</i><sub>1</sub> shapes both agent 1's own answer <i>y</i><sub>1</sub> and the other agents' answers <i>y</i><sub>2..4</sub>. The final answer <i>y</i><sub>1</sub>, by contrast, affects only <i>r</i><sub>1</sub>.</p>
-    <p><strong>Vanilla swarm RL</strong> ignores this split: it updates every token of agent 1 from <i>r</i><sub>1</sub> alone. It can even punish a good message: whenever agent 1 writes one that helps everyone else but stumbles on its own answer, <i>m</i><sub>1</sub> gets <strong>pushed down</strong> alongside <i>y</i><sub>1</sub>. (<strong>Single-agent RL</strong> never trains messages at all, so at test time it simply blurts out a premature answer.)</p>
+    <p><strong>Vanilla swarm RL</strong> rewards a message only when it helps its own author, so agents learn to write notes to themselves. But a message reaches every agent's answer, while a final answer affects only its author's reward (Figure 3). Giving both the same reward can even punish a message that helps everyone else, just because its author then answers wrong.</p>
     <figure class="fig ill" id="ill-puzzle">
       <svg viewBox="0 0 720 326" role="img" aria-label="Top: agent 1 posts message m1 to the message board; all four agents read the board, branching to agent 1's own answer y1 and own task reward r1, and to agents 2 to 4's answers y2..4 and task rewards r2..4. Bottom: two swarm credit rules. Vanilla swarm RL rewards y1 and m1 with r1 only, turning the board into a private scratchpad. CoMO splits credit: y1 gets r1, while m1 gets r1 plus the CMR from r2..4, so m1 reports local evidence."></svg>
-      <figcaption><strong>Figure 3. Credit each generation only for the rewards it can affect.</strong> Top: agent 1's message <i>m</i><sub>1</sub> reaches every agent's answer, whereas its final answer <i>y</i><sub>1</sub> affects only <i>r</i><sub>1</sub>. Bottom: CoMO keeps <i>y</i><sub>1</sub> on <i>r</i><sub>1</sub> and adds the CMR from <i>r</i><sub>2..4</sub> to <i>m</i><sub>1</sub>.</figcaption>
+      <figcaption><strong>Figure 3. Credit each generation only for the rewards it can affect.</strong> <i>m</i><sub>1</sub> reaches every agent's answer; <i>y</i><sub>1</sub> affects only <i>r</i><sub>1</sub>.</figcaption>
     </figure>
-    <p>The fix is to match credit to causal reach. Each final answer stays on its author's own task reward, while each message <em>also</em> earns a <strong>counterfactual message reward</strong> (<strong>CMR</strong>): how much higher the other agents score with this message on the board than they would without it (or with a replacement).</p>
+    <p>The fix is to match credit to reach. Each final answer stays on its author's own task reward. Each message <em>also</em> earns a <strong>counterfactual message reward</strong> (<strong>CMR</strong>): how much higher the other agents score with this message on the board than without it (or with a replacement).</p>
   </section>
 
   <section id="fix">
     <h2>CoMO: counterfactual credit without replay</h2>
-    <p>Measuring that counterfactual directly is expensive: withholding or resampling each agent's message and re-running the other agents takes <i>O</i>(<i>G</i>²) extra generations per round (Figure 4). Fortunately, we never have to replay the round. Within any round, agents write their messages in parallel before seeing what anyone else wrote, so their messages are conditionally independent. That means <em>any</em> baseline independent of agent <i>k</i>'s message yields the <strong>exact same expected policy gradient</strong> for that message. <strong>CoMO</strong> gets that baseline for free from the parallel rollouts GRPO already samples for the same prompt, using the other rollouts' peer scores as a leave-one-out stand-in.</p>
+    <p>Measuring the CMR directly is expensive: each message must be withheld or replaced, and the other agents must answer again (Figure 4). <strong>CoMO</strong> skips this. Agents in a round write their messages in parallel, so GRPO's other rollouts of the same prompt can stand in for the rerun, with the <strong>exact same expected policy gradient</strong> for the message.</p>
     <figure class="fig ill" id="cs">
       <div class="tabs" role="group" aria-label="What to compare with"></div>
       <svg viewBox="0 0 720 236" role="img" aria-label="The other agents' mean task reward with agent 1's message, against a comparison without it."></svg>
-      <figcaption><strong>Figure 4. The CMR is the gap between two rewards, and GRPO's other rollouts give the second one for free.</strong> Withholding or replacing <i>m</i><sub>1</sub> means running the round again. CoMO compares with the rollouts that GRPO already has (<a href="https://arxiv.org/abs/2402.14740">leave-one-out centering</a>), which gives the same expected message gradient. Toy rewards.</figcaption>
+      <figcaption><strong>Figure 4. The CMR is the gap between two rewards, and GRPO's other rollouts give the second one for free.</strong> Toy rewards. <a href="https://arxiv.org/abs/2402.14740">Leave-one-out centering</a> over the rollouts gives the same expected message gradient as a rerun.</figcaption>
     </figure>
-    <p><strong>Training cost and implementation.</strong> Estimating the CMR adds <strong>zero extra generations</strong> on top of GRPO. On its own, this free term (a variant we call <em>zero-decode CoMO</em>, with ω = 1 and δ = 0) already delivers most of CoMO's gains (<a href="#abl-res">Table 2</a>), and the entire advantage update is a seven-line drop-in on GRPO's reward matrix.</p>
+    <p>The CMR adds <strong>zero extra generations</strong> to GRPO, needs no critic, and is a seven-line change to the advantage. On its own, this free term (<em>zero-decode CoMO</em>, ω = 1 and δ = 0) already brings most of the gain (<a href="#abl-res">Table 2</a>).</p>
     <details>
       <summary><strong>The optional board-gain residual (δ) and its cost</strong></summary>
       <p style="margin-top:12px">By default, <strong>CoMO</strong> (ω = 1, δ = 1) also includes an optional <strong>board-gain residual</strong> that rewards each final answer for scoring higher with the message board than without it. It needs one extra inference-only <strong>board-free</strong> answer per agent, with no extra backward pass: <strong><code>1.56×</code> decoded tokens</strong> in total, against <code>1.0×</code> for zero-decode CoMO (ω = 1, δ = 0).</p>
@@ -197,23 +193,22 @@ A_ans  = A_task + delta * D                                <span class="cm"># an
 
   <section id="works">
     <h2>Learning to collaborate in 4-agent swarms</h2>
-    <p>Every CoMO result on this page comes from <strong>one shared policy</strong>: Qwen3.8-27B post-trained with a single rank-64 LoRA adapter for <strong>150 steps</strong> across three tasks (word counting, LongMemEval, and GraphWalks, at 9k–28k tokens), using <strong>4 agents</strong>, <strong>1 communication round</strong>, and <strong>one task-agnostic message prompt</strong>.</p>
-    <p>In the 4-agent setting where it was trained (evaluated zero-shot with 5 communication rounds on multi-hop GraphWalks), CoMO beats single-agent RL and vanilla swarm RL on every task, jumping from .607 to <strong>.806</strong> on distributed word counting (Table 1).</p>
+    <p>Every CoMO result on this page comes from <strong>one shared policy</strong>: Qwen3.8-27B, trained for 150 steps on three tasks in swarms of <strong>4 agents</strong> with one round of messages. It beats single-agent RL and vanilla swarm RL on every task, with word counting up from .607 to <strong>.806</strong> (Table 1).</p>
     <figure class="fig" id="main-res">
       <div class="dots" id="main-dots"></div>
-      <figcaption><strong>Table 1. CoMO outperforms all baselines across the three 4-agent tasks.</strong> Qwen3.8-27B, 3-seed means. GraphWalks was trained with 1 communication round and evaluated zero-shot with 5.</figcaption>
+      <figcaption><strong>Table 1. CoMO outperforms all baselines across the three 4-agent tasks.</strong> Qwen3.8-27B, 3-seed means. GraphWalks: trained with 1 communication round, tested zero-shot with 5.</figcaption>
     </figure>
     <h3 id="ablation">Zero-decode credit does most of the work</h3>
-    <p>Ablating CoMO's two advantage terms confirms that counterfactual message credit drives the gain without extra training decodes (Table 2). <strong>Zero-decode CoMO</strong> (ω = 1, δ = 0) decodes the exact same number of training tokens as vanilla swarm RL (1.0×), yet captures most of CoMO's improvement on all three tasks; adding the optional board-gain residual (δ = 1, 1.56× tokens) brings the rest. As a further ablation, we train every token, messages and answers alike, on one <em>shared swarm reward</em>: the mean task reward of all agents (also 1.0×). It trails zero-decode CoMO on every task. With a shared reward, a correct answer can be punished because other agents got theirs wrong, which adds variance to the training signal.</p>
+    <p>The free CMR term alone (<strong>zero-decode CoMO</strong>) decodes as many training tokens as vanilla swarm RL, yet brings most of the gain (Table 2). The optional board-gain residual (δ = 1, 1.56× tokens) adds the rest. Training every token on one <em>shared swarm reward</em>, the mean task reward of all agents, trails zero-decode CoMO on every task.</p>
     <figure class="fig" id="abl-res">
       <div class="dots" id="abl-dots"></div>
-      <figcaption><strong>Table 2. Zero-decode CoMO captures most of the gain with no extra training generations.</strong> Qwen3.8-27B, 3-seed means on the three tasks of Table 1. Rows list credit weights (ω, δ) and training tokens decoded relative to vanilla swarm RL.</figcaption>
+      <figcaption><strong>Table 2. Zero-decode CoMO captures most of the gain with no extra training generations.</strong> Qwen3.8-27B, 3-seed means. Rows: credit weights (ω, δ) and training tokens decoded relative to vanilla swarm RL.</figcaption>
     </figure>
   </section>
 
   <section id="scale">
     <h2>Train with 4 agents, deploy 512 on 4M tokens</h2>
-    <p>Our policy trained in swarms of just 4 agents, on inputs of at most 28k tokens. We now copy it, unchanged, into swarms of up to <strong>512 agents</strong> that read up to <strong>4 million tokens</strong>: 128× the agents, over 140× the input, and 15× the model's own context window. Figure 5 shows two ways to grow: split the same 1M-token input among more agents, or let the input grow with the swarm.</p>
+    <p>We copy the 4-agent policy, unchanged, into swarms of up to <strong>512 agents</strong> that read up to <strong>4 million tokens</strong>: 128× the agents, over 140× the input, and 15× the model's own context window. Figure 5 shows two ways to grow: split one 1M-token input among more agents, or let the input grow with the swarm.</p>
     <figure class="fig">
       <div class="ctrls">
         <div class="tabs" id="scale-task" role="group" aria-label="Task">
@@ -226,29 +221,29 @@ A_ans  = A_task + delta * D                                <span class="cm"># an
         </div>
       </div>
       <div class="chart" id="swarm-curve" style="height:320px;margin-top:10px"><svg role="img" aria-label="Score against swarm size for untrained agents and three training methods, with RLM and MemAgent as reference lines in the fixed-1M view"></svg></div>
-      <figcaption><strong>Figure 5. From 128 to 512 agents, CoMO leads across every task and scaling regime.</strong> Zero-shot evaluation of the 4-agent 27B policies (unseen BABILong qa2 <i>n</i> = 100; LongMemEval <i>n</i> = 71). Hollow marks: shards truncated to fit one agent's window. Flat lines (<a href="https://arxiv.org/abs/2512.24601">RLM</a> 27B at 20/40 turns, <a href="https://arxiv.org/abs/2507.02259">MemAgent</a> 14B) are external reference points with their own budgets, not matched baselines.</figcaption>
+      <figcaption><strong>Figure 5. From 128 to 512 agents, CoMO leads across every task and scaling regime.</strong> Zero-shot 27B policies (BABILong qa2 <i>n</i> = 100, LongMemEval <i>n</i> = 71). Hollow marks: shards truncated to one agent's window. <a href="https://arxiv.org/abs/2512.24601">RLM</a> (27B, 20/40 turns) and <a href="https://arxiv.org/abs/2507.02259">MemAgent</a> (14B) are external references with their own budgets, not matched baselines.</figcaption>
     </figure>
     <ul>
-      <li><strong>The lead grows with the swarm.</strong> Splitting the same input among more agents gives each one less to read, but fills the board with more messages. Beyond 128 agents, the other swarms get worse as the board gets crowded. CoMO holds its accuracy on BABILong and declines more slowly on LongMemEval, so the gap widens.</li>
-      <li><strong>CoMO holds up best as inputs get longer.</strong> When the input grows with the swarm, the task gets harder for everyone. All swarms start close together on BABILong, then spread apart as the input reaches millions of tokens. From 4 to 512 agents, CoMO declines the slowest on both tasks.</li>
-      <li><strong>CoMO stays ahead of systems built for long inputs.</strong> At 1M tokens, it scores above both RLM and MemAgent from 128 to 512 agents, while the other swarms fall back to about RLM's level as they grow.</li>
+      <li><strong>The lead grows with the swarm.</strong> Beyond 128 agents, the other swarms get worse as the board fills with messages, while CoMO holds its accuracy on BABILong and declines more slowly on LongMemEval.</li>
+      <li><strong>CoMO holds up best as inputs get longer.</strong> From 4 to 512 agents, it declines the slowest on both tasks.</li>
+      <li><strong>CoMO stays ahead of systems built for long inputs.</strong> At 1M tokens, it scores above both RLM and MemAgent from 128 to 512 agents.</li>
     </ul>
   </section>
 
   <section id="orchestrators">
     <h2>Transferring zero-shot to orchestrated swarms</h2>
-    <p>Many deployed agent systems use a hierarchy instead of a decentralized swarm. <a href="https://arxiv.org/abs/2602.02276">Kimi K2.5's PARL</a> trains a central orchestrator over frozen workers, and <a href="https://cursor.com/blog/scaling-agents">Cursor's coding swarms</a> arrange prompted workers in planner–worker trees. Can our workers plug into these systems without retraining? We take them from the decentralized 4-agent swarm, unchanged, and place them under a <strong>central orchestrator</strong> (4 workers that answer two rounds of queries) and in an <strong>orchestrator tree</strong> (8 workers, 4 mid-level orchestrators, 1 root). The orchestrators never see the raw shards, so they must answer from the workers' reports alone (Figure 6).</p>
+    <p>Many deployed systems use an orchestrator: <a href="https://arxiv.org/abs/2602.02276">Kimi K2.5's PARL</a> trains one over frozen workers, and <a href="https://cursor.com/blog/scaling-agents">Cursor's coding swarms</a> prompt planner–worker trees. We place our workers, unchanged, under a <strong>central orchestrator</strong> and in an <strong>orchestrator tree</strong>. The orchestrators never see the input, so they depend on the workers' reports (Figure 6).</p>
     <figure class="fig">
       <div class="arch2" id="arch"></div>
       <div class="legend" id="arch-legend"></div>
-      <figcaption><strong>Figure 6. CoMO workers retain most of their gain zero-shot under unseen orchestrators.</strong> Word counting (27B, <i>n</i> = 150 from Table 1). Bars show 3-seed worker means (±1 SD whiskers; untrained: 1 run), and brackets mark CoMO's gain over untrained workers. None of the orchestrators (untrained, single-agent RL, or PARL trained over untrained workers) saw CoMO during training.</figcaption>
+      <figcaption><strong>Figure 6. CoMO workers retain most of their gain zero-shot under unseen orchestrators.</strong> Word counting (27B, <i>n</i> = 150), 3-seed worker means ±1 SD (untrained: 1 run). Brackets: CoMO's gain over untrained workers. No orchestrator saw CoMO during training.</figcaption>
     </figure>
     <ul>
-      <li><strong>CoMO workers lead under every orchestrator.</strong> They score highest in both architectures with every orchestrator we tested, trained or untrained, and reach <strong>.910</strong> in the orchestrator tree.</li>
-      <li><strong>The gain comes from better reports.</strong> Even when an <em>untrained</em> central orchestrator writes the final answer, CoMO workers keep two-thirds of the gain that they show in the decentralized swarm.</li>
-      <li><strong>Baseline workers transfer far less.</strong> Vanilla swarm RL workers never beat untrained workers under any orchestrator, and single-agent RL workers recover less than half of CoMO's gain.</li>
+      <li><strong>CoMO workers lead under every orchestrator,</strong> trained or untrained, and reach <strong>.910</strong> in the orchestrator tree.</li>
+      <li><strong>The gain comes from better reports.</strong> Under an <em>untrained</em> central orchestrator, CoMO workers keep two-thirds of their gain in the decentralized swarm.</li>
+      <li><strong>Baseline workers transfer far less.</strong> Vanilla swarm RL workers never beat untrained ones, and single-agent RL workers recover less than half of CoMO's gain.</li>
     </ul>
-    <p>Does post-training help more in the orchestrator or in the workers? Under a matched training budget, training the central orchestrator over frozen workers (PARL) adds <strong>+.061</strong>. Training the workers with CoMO instead adds <strong>+.238</strong>, <strong>about 4× the gain</strong>. The two are complementary: a trained orchestrator over CoMO workers scores highest, with most of the gain coming from the workers:</p>
+    <p>Under a matched training budget, training the central orchestrator (PARL) adds <strong>+.061</strong>; training the workers with CoMO adds <strong>+.238</strong>, <strong>about 4× the gain</strong>. The two are complementary:</p>
     <div class="o22" role="table" aria-label="Word-counting score by orchestrator and workers">
       <div class="o22-row" role="row"><div class="h" role="columnheader">gain over the baseline</div><div class="h" role="columnheader">Untrained workers</div><div class="h" role="columnheader">CoMO workers</div></div>
       <div class="o22-row" role="row"><div class="r" role="rowheader">Untrained orchestrator</div><div role="cell"><span class="num">.485</span><span class="d">baseline</span></div><div role="cell"><span class="num">.723</span><span class="d c">+.238</span></div></div>
@@ -258,7 +253,6 @@ A_ans  = A_task + delta * D                                <span class="cm"># an
 
   <section id="paradigms">
     <h2>Where CoMO fits in the swarm landscape</h2>
-    <p>Table 3 compares CoMO with other ways to build and train agent swarms. Are the workers trained? How is a message credited? How far do the trained workers transfer?</p>
     <figure class="fig">
       <div class="tbl ptbl">
         <table>
@@ -295,15 +289,15 @@ A_ans  = A_task + delta * D                                <span class="cm"># an
           </tbody>
         </table>
       </div>
-      <figcaption><strong>Table 3. CoMO trains role-free workers on partial inputs and transfers zero-shot across swarm sizes and architectures.</strong> Role-free, partial input: interchangeable copies of one policy, each observing its own slice. Swarm size: training agents → largest zero-shot test swarm. Other arch.: workers tested under a different architecture (✓ yes, × no/untested, — n/a).</figcaption>
+      <figcaption><strong>Table 3. CoMO trains role-free workers and transfers zero-shot across swarm sizes and architectures.</strong> Role-free, partial input: copies of one policy, each with its own slice. Swarm size: training → largest zero-shot test. ✓ yes, × no or untested, — n/a.</figcaption>
     </figure>
-    <p>Prompted swarms and orchestrator RL leave the workers frozen. Multi-agent RL trains them, but mostly credits messages through shared rewards, bonuses, learned critics or replay. <strong>CoMO</strong> credits each message by how much it helps the <em>other</em> agents, using only the rollouts that GRPO already has. Among the methods in Table 3 that train workers, it makes the largest zero-shot jump in swarm size, from 4 agents to <strong>512</strong>, and is the only one tested under other architectures.</p>
+    <p>Most multi-agent RL credits messages through shared rewards, bonuses, learned critics or replay. <strong>CoMO</strong> credits each message by how much it helps the <em>other</em> agents, using only GRPO's own rollouts. Among the methods in Table 3 that train workers, it makes the largest zero-shot jump in swarm size, from 4 agents to <strong>512</strong>, and is the only one tested under other architectures.</p>
   </section>
 
   <section id="beyond">
     <h2>Beyond long inputs</h2>
-    <p>Sharded long inputs gave us a transparent test bed, not a boundary on the method. All CoMO actually requires is a group of agents with partial views or actions, a shared place to exchange messages, and per-agent task rewards. Popular multi-agent benchmarks such as <a href="https://cooperbench.com">CooperBench</a>, <a href="https://benchmarks.bespokelabs.ai/multi-agent-coordination-bench/">MAC Bench</a> and <a href="https://arxiv.org/abs/2602.11964">Gaia2</a> already have most of this structure: agents share a codebase, a message board or a user's task, and each depends on what the others tell it. This is exactly what CoMO is built for: <strong>training every message to make the <em>other</em> agents succeed</strong>.</p>
-    <p>Synchronous multi-round CoMO training already works in our experiments (including 3-round training on a synthetic 3-hop task in the paper), and two natural extensions open the door to general autonomous swarms: <strong>asynchronous messaging</strong> as agents act on different clocks over long horizons, and <strong>learned addressing</strong> so agents route updates to relevant peers instead of one global board. Today's agents are trained alone, yet expected to work as a swarm. We hope CoMO is a step toward <strong>swarms that learn to think together</strong>.</p>
+    <p>Long inputs are our test bed, not a limit of the method. CoMO needs only agents with partial views or actions, a shared place for messages, and a task reward per agent. Benchmarks such as <a href="https://cooperbench.com">CooperBench</a>, <a href="https://benchmarks.bespokelabs.ai/multi-agent-coordination-bench/">MAC Bench</a> and <a href="https://arxiv.org/abs/2602.11964">Gaia2</a> already have most of this structure: each agent depends on what the others tell it. This is exactly what CoMO is built for: <strong>training every message to make the <em>other</em> agents succeed</strong>.</p>
+    <p>Two natural next steps are <strong>asynchronous messaging</strong>, for agents that act on different clocks, and <strong>learned addressing</strong>, so that agents send updates to the right peers instead of one global board. Today's agents are trained alone, yet expected to work as a swarm. We hope CoMO is a step toward <strong>swarms that learn to think together</strong>.</p>
   </section>
 
   <section id="cite">
